@@ -1,15 +1,10 @@
 use std::path::PathBuf;
 
-use crate::core::cache::{
-    get_absolute_path, get_package_info, get_repo_info, list_sources, now_iso, write_sources,
-    PackageEntry, RepoEntry,
-};
+use crate::core::cache::{get_absolute_path, get_saved_package, get_saved_repo, Entry};
 use crate::core::error::{Error, Result};
 use crate::core::git::{fetch_repo_source, fetch_source};
 use crate::core::registries::repo::{parse_repo_spec, resolve_repo};
-use crate::core::registries::{
-    detect_input_type, parse_package_spec, resolve_package, PackageSpec, Registry,
-};
+use crate::core::registries::{detect_input_type, parse_package_spec, resolve_package, Registry};
 use crate::core::version::detect_installed_version;
 
 /// The outcome of ensuring a package or repo is cached locally.
@@ -19,7 +14,23 @@ pub struct FetchOutcome {
     pub version: String,
     pub source_label: String,
     pub from_cache: bool,
-    pub warning: Option<String>,
+}
+
+impl FetchOutcome {
+    fn new(entry: Entry, source_label: String, from_cache: bool) -> Result<Self> {
+        let path = get_absolute_path(entry.path())?;
+        let (name, version) = match entry {
+            Entry::Package(package) => (package.name, package.version),
+            Entry::Repo(repo) => (repo.name, repo.version),
+        };
+        Ok(Self {
+            path,
+            name,
+            version,
+            source_label,
+            from_cache,
+        })
+    }
 }
 
 fn log(verbose: bool, msg: &str) {
@@ -29,117 +40,39 @@ fn log(verbose: bool, msg: &str) {
 }
 
 fn ensure_package_cached(spec: &str, cwd: &str, verbose: bool) -> Result<FetchOutcome> {
-    let parsed = parse_package_spec(spec);
-    let registry = parsed.registry;
-    let name = parsed.name.clone();
-    let mut version = parsed.version.clone();
+    let mut parsed = parse_package_spec(spec);
+    let label = parsed.registry.label().to_string();
 
-    if let Some(ref v) = version {
-        if let Some(existing) = get_package_info(&name, registry)? {
-            if existing.version == *v {
-                return Ok(FetchOutcome {
-                    path: get_absolute_path(&existing.path)?,
-                    name: existing.name,
-                    version: existing.version,
-                    source_label: registry.label().to_string(),
-                    from_cache: true,
-                    warning: None,
-                });
-            }
-        }
+    if parsed.version.is_none() && parsed.registry == Registry::Npm {
+        parsed.version = detect_installed_version(&parsed.name, &PathBuf::from(cwd));
     }
-
-    if version.is_none() && registry == Registry::Npm {
-        let detected = detect_installed_version(&name, &PathBuf::from(cwd));
-        if let Some(v) = detected {
-            version = Some(v.clone());
-            if let Some(existing) = get_package_info(&name, registry)? {
-                if existing.version == v {
-                    return Ok(FetchOutcome {
-                        path: get_absolute_path(&existing.path)?,
-                        name: existing.name,
-                        version: existing.version,
-                        source_label: registry.label().to_string(),
-                        from_cache: true,
-                        warning: None,
-                    });
-                }
-            }
+    if let Some(version) = &parsed.version {
+        if let Some(saved) = get_saved_package(&parsed.name, parsed.registry, version)? {
+            return FetchOutcome::new(saved, label, true);
         }
     }
 
     log(
         verbose,
-        &format!("Fetching {name} from {}...", registry.label()),
+        &format!("Fetching {} from {label}...", parsed.name),
     );
-
-    let pkg_spec = PackageSpec {
-        registry,
-        name: name.clone(),
-        version,
-    };
-    let resolved = resolve_package(&pkg_spec)?;
-    log(verbose, &format!("  → Cloning at {}...", resolved.git_tag));
-
-    let result = fetch_source(&resolved)?;
-
-    if !result.success {
-        return Err(Error::CloneFailed(format!(
-            "Failed: {}",
-            result.error.as_deref().unwrap_or("unknown")
-        )));
-    }
-
-    if let Some(ref warn) = result.error {
-        log(verbose, &format!("  ⚠ {warn}"));
-    }
-
-    let (mut packages, repos) = list_sources()?;
-    let entry = PackageEntry {
-        name: result.package.clone(),
-        version: result.version.clone(),
-        registry: result.registry.unwrap_or(Registry::Npm),
-        path: result.path.clone(),
-        fetched_at: now_iso(),
-    };
-    if let Some(idx) = packages
-        .iter()
-        .position(|p| p.name == entry.name && p.registry == entry.registry)
-    {
-        packages[idx] = entry.clone();
-    } else {
-        packages.push(entry.clone());
-    }
-    write_sources(packages, repos)?;
-
-    Ok(FetchOutcome {
-        path: get_absolute_path(&result.path)?,
-        name: result.package,
-        version: result.version,
-        source_label: registry.label().to_string(),
-        from_cache: false,
-        warning: result.error,
-    })
+    let resolved = resolve_package(&parsed)?;
+    let entry = fetch_source(&resolved)?;
+    log(
+        verbose,
+        &format!("  → Fetched {}", entry.git_ref().unwrap_or_default()),
+    );
+    FetchOutcome::new(entry, label, false)
 }
 
 fn ensure_repo_cached(spec: &str, verbose: bool) -> Result<FetchOutcome> {
     let repo_spec =
         parse_repo_spec(spec).ok_or_else(|| Error::InvalidRepoSpec(spec.to_string()))?;
-
     let display = format!("{}/{}/{}", repo_spec.host, repo_spec.owner, repo_spec.repo);
 
-    if let Some(ref r) = repo_spec.git_ref {
-        if let Some(existing) = get_repo_info(&display)? {
-            if existing.version == *r {
-                return Ok(FetchOutcome {
-                    path: get_absolute_path(&existing.path)?,
-                    name: existing.name,
-                    version: existing.version,
-                    source_label: repo_spec.host.clone(),
-                    from_cache: true,
-                    warning: None,
-                });
-            }
+    if let Some(git_ref) = &repo_spec.git_ref {
+        if let Some(saved) = get_saved_repo(&display, git_ref)? {
+            return FetchOutcome::new(saved, repo_spec.host, true);
         }
     }
 
@@ -148,43 +81,12 @@ fn ensure_repo_cached(spec: &str, verbose: bool) -> Result<FetchOutcome> {
         &format!("Fetching {}/{}...", repo_spec.owner, repo_spec.repo),
     );
     let resolved = resolve_repo(&repo_spec)?;
-    log(verbose, &format!("  → Cloning at {}...", resolved.git_ref));
-
-    let result = fetch_repo_source(&resolved)?;
-
-    if !result.success {
-        return Err(Error::CloneFailed(format!(
-            "Failed: {}",
-            result.error.as_deref().unwrap_or("unknown")
-        )));
-    }
-
-    if let Some(ref warn) = result.error {
-        log(verbose, &format!("  ⚠ {warn}"));
-    }
-
-    let (packages, mut repos) = list_sources()?;
-    let entry = RepoEntry {
-        name: result.package.clone(),
-        version: result.version.clone(),
-        path: result.path.clone(),
-        fetched_at: now_iso(),
-    };
-    if let Some(idx) = repos.iter().position(|r| r.name == entry.name) {
-        repos[idx] = entry.clone();
-    } else {
-        repos.push(entry.clone());
-    }
-    write_sources(packages, repos)?;
-
-    Ok(FetchOutcome {
-        path: get_absolute_path(&result.path)?,
-        name: result.package,
-        version: result.version,
-        source_label: repo_spec.host,
-        from_cache: false,
-        warning: result.error,
-    })
+    let entry = fetch_repo_source(&resolved)?;
+    log(
+        verbose,
+        &format!("  → Fetched {}", entry.git_ref().unwrap_or_default()),
+    );
+    FetchOutcome::new(entry, repo_spec.host, false)
 }
 
 /// Ensure the given spec (package or repo) is cached locally, fetching it if

@@ -41,7 +41,19 @@ pub struct ResolvedPackage {
     pub version: String,
     pub repo_url: String,
     pub repo_directory: Option<String>,
-    pub git_tag: String,
+}
+
+impl ResolvedPackage {
+    /// The tags this version can have, in the order to try them. The package's
+    /// own name comes first: in a repo with many packages, `v<version>` can
+    /// belong to another one.
+    pub fn tags(&self) -> [String; 3] {
+        [
+            format!("{}@{}", self.name, self.version),
+            format!("v{}", self.version),
+            self.version.clone(),
+        ]
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -1,4 +1,5 @@
-use std::fs;
+use std::collections::HashSet;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -15,6 +16,7 @@ static RE_SSH_REPO: LazyLock<regex::Regex> =
 const OPENSRC_DIR: &str = ".opensrc";
 const REPOS_DIR: &str = "repos";
 const SOURCES_FILE: &str = "sources.json";
+const LOCK_FILE: &str = ".lock";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageEntry {
@@ -22,6 +24,10 @@ pub struct PackageEntry {
     pub version: String,
     pub registry: Registry,
     pub path: String,
+    /// The full name of the ref the files came from, such as `refs/tags/v1.2.3`.
+    /// Copies saved by opensrc 0.7.3 and older have none.
+    #[serde(rename = "gitRef", default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
     #[serde(rename = "fetchedAt")]
     pub fetched_at: String,
 }
@@ -31,8 +37,67 @@ pub struct RepoEntry {
     pub name: String,
     pub version: String,
     pub path: String,
+    /// The full name of the ref the files came from, such as `refs/tags/v1.2.3`.
+    /// Copies saved by opensrc 0.7.3 and older have none.
+    #[serde(rename = "gitRef", default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
     #[serde(rename = "fetchedAt")]
     pub fetched_at: String,
+}
+
+/// One record of `sources.json`.
+#[derive(Debug, Clone)]
+pub enum Entry {
+    Package(PackageEntry),
+    Repo(RepoEntry),
+}
+
+impl Entry {
+    pub fn path(&self) -> &str {
+        match self {
+            Entry::Package(package) => &package.path,
+            Entry::Repo(repo) => &repo.path,
+        }
+    }
+
+    pub fn git_ref(&self) -> Option<&str> {
+        match self {
+            Entry::Package(package) => package.git_ref.as_deref(),
+            Entry::Repo(repo) => repo.git_ref.as_deref(),
+        }
+    }
+
+    /// The folder of the whole copy. A package's own path can be deeper.
+    fn checkout(&self) -> &str {
+        first_parts(self.path(), 5)
+    }
+
+    /// The folder that holds every copy of the entry's repo.
+    fn repo(&self) -> &str {
+        first_parts(self.path(), 4)
+    }
+
+    pub fn is_in_repo(&self, display_name: &str) -> bool {
+        self.repo() == format!("{REPOS_DIR}/{display_name}")
+    }
+
+    fn is_same_source(&self, other: &Entry) -> bool {
+        match (self, other) {
+            (Entry::Package(a), Entry::Package(b)) => {
+                (&a.name, &a.version, a.registry) == (&b.name, &b.version, b.registry)
+            }
+            (Entry::Repo(a), Entry::Repo(b)) => (&a.name, &a.version) == (&b.name, &b.version),
+            _ => false,
+        }
+    }
+}
+
+/// A copy lives at `repos/<host>/<owner>/<repo>/<ref>`.
+fn first_parts(path: &str, count: usize) -> &str {
+    match path.match_indices('/').nth(count - 1) {
+        Some((end, _)) => &path[..end],
+        None => path,
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -54,10 +119,6 @@ pub fn get_opensrc_dir() -> Result<PathBuf> {
         .ok_or(Error::HomeDirNotFound)
 }
 
-pub fn get_repos_dir() -> Result<PathBuf> {
-    Ok(get_opensrc_dir()?.join(REPOS_DIR))
-}
-
 /// Extract host/owner/repo from a git URL.
 pub fn parse_repo_url(url: &str) -> Option<(String, String, String)> {
     if let Some(caps) = RE_HTTPS_REPO.captures(url) {
@@ -77,12 +138,20 @@ pub fn get_repo_display_name(repo_url: &str) -> Option<String> {
     parse_repo_url(repo_url).map(|(host, owner, repo)| format!("{host}/{owner}/{repo}"))
 }
 
-pub fn get_repo_path(display_name: &str, version: &str) -> Result<PathBuf> {
-    Ok(get_repos_dir()?.join(display_name).join(version))
-}
-
-pub fn get_repo_relative_path(display_name: &str, version: &str) -> String {
-    format!("{REPOS_DIR}/{display_name}/{version}")
+/// The folder of one ref's files, relative to the opensrc directory. Each ref
+/// has its own: a tag's name, `%branch-<name>`, or `%commit-<id>`. A `/` becomes
+/// `%2F`, so a copy is one folder under its repo, and a `%` becomes `%25`, so no
+/// tag can look like a branch or a commit.
+pub fn get_checkout_path(display_name: &str, git_ref: &str) -> String {
+    let encode = |name: &str| name.replace('%', "%25").replace('/', "%2F");
+    let folder = if let Some(tag) = git_ref.strip_prefix("refs/tags/") {
+        encode(tag)
+    } else if let Some(branch) = git_ref.strip_prefix("refs/heads/") {
+        format!("%branch-{}", encode(branch))
+    } else {
+        format!("%commit-{git_ref}")
+    };
+    format!("{REPOS_DIR}/{display_name}/{folder}")
 }
 
 pub fn get_absolute_path(relative_path: &str) -> Result<PathBuf> {
@@ -121,9 +190,37 @@ pub fn list_sources() -> Result<(Vec<PackageEntry>, Vec<RepoEntry>)> {
     ))
 }
 
+/// Held while `sources.json` or a copy changes, so two runs cannot drop each
+/// other's records. Readers take no lock.
+fn lock() -> Result<File> {
+    let dir = get_opensrc_dir()?;
+    fs::create_dir_all(&dir)?;
+    let file = File::create(dir.join(LOCK_FILE))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn read_entries() -> Result<Vec<Entry>> {
+    let (packages, repos) = list_sources()?;
+    let packages = packages.into_iter().map(Entry::Package);
+    Ok(packages.chain(repos.into_iter().map(Entry::Repo)).collect())
+}
+
+fn write_entries(entries: Vec<Entry>) -> Result<()> {
+    let mut packages = Vec::new();
+    let mut repos = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::Package(package) => packages.push(package),
+            Entry::Repo(repo) => repos.push(repo),
+        }
+    }
+    write_sources(packages, repos)
+}
+
 /// Atomic write: serializes to a temp file then renames, so concurrent
 /// readers never see a partially-written sources.json.
-pub fn write_sources(packages: Vec<PackageEntry>, repos: Vec<RepoEntry>) -> Result<()> {
+fn write_sources(packages: Vec<PackageEntry>, repos: Vec<RepoEntry>) -> Result<()> {
     let dir = get_opensrc_dir()?;
     let path = dir.join(SOURCES_FILE);
 
@@ -153,117 +250,129 @@ pub fn write_sources(packages: Vec<PackageEntry>, repos: Vec<RepoEntry>) -> Resu
     Ok(())
 }
 
-pub fn get_package_info(name: &str, registry: Registry) -> Result<Option<PackageEntry>> {
-    let (packages, _) = list_sources()?;
-    Ok(packages
-        .into_iter()
-        .find(|p| p.name == name && p.registry == registry))
+/// A copy counts as saved only when its record names the ref it came from.
+fn find_saved(wanted: impl Fn(&Entry) -> bool) -> Result<Option<Entry>> {
+    let home = get_opensrc_dir()?;
+    Ok(read_entries()?.into_iter().find(|entry| {
+        wanted(entry) && entry.git_ref().is_some() && home.join(entry.checkout()).is_dir()
+    }))
 }
 
-pub fn get_repo_info(display_name: &str) -> Result<Option<RepoEntry>> {
-    let (_, repos) = list_sources()?;
-    Ok(repos.into_iter().find(|r| r.name == display_name))
+pub fn get_saved_package(name: &str, registry: Registry, version: &str) -> Result<Option<Entry>> {
+    find_saved(|entry| {
+        matches!(entry, Entry::Package(p)
+            if p.name == name && p.registry == registry && p.version == version)
+    })
 }
 
-pub fn extract_repo_base_path(full_path: &str) -> String {
-    let parts: Vec<&str> = full_path.split('/').collect();
-    if parts.len() >= 4 && parts[0] == "repos" {
-        parts[..4].join("/")
-    } else {
-        full_path.to_string()
-    }
+pub fn get_saved_repo(display_name: &str, version: &str) -> Result<Option<Entry>> {
+    find_saved(
+        |entry| matches!(entry, Entry::Repo(r) if r.name == display_name && r.version == version),
+    )
 }
 
-pub fn remove_package_source(name: &str, registry: Registry) -> Result<(bool, bool)> {
-    let (packages, _) = list_sources()?;
-    let pkg = match packages
-        .iter()
-        .find(|p| p.name == name && p.registry == registry)
-    {
-        Some(p) => p.clone(),
-        None => return Ok((false, false)),
-    };
-
-    let pkg_repo_base = extract_repo_base_path(&pkg.path);
-
-    let others_use_same = packages.iter().any(|p| {
-        extract_repo_base_path(&p.path) == *pkg_repo_base
-            && !(p.name == name && p.registry == registry)
-    });
-
-    let mut repo_removed = false;
-
-    if !others_use_same {
-        let parts: Vec<&str> = pkg.path.split('/').collect();
-        if parts.len() >= 5 && parts[0] == "repos" {
-            let versioned = parts[..5].join("/");
-            let versioned_path = get_opensrc_dir()?.join(&versioned);
-            if versioned_path.exists() {
-                fs::remove_dir_all(&versioned_path)?;
-                repo_removed = true;
-                cleanup_empty_parent_dirs(&versioned)?;
-            }
-        }
-    }
-
-    Ok((true, repo_removed))
+/// Whether the files of `checkout` are already on disk, saved for this or
+/// another package.
+fn has_copy(checkout: &str) -> Result<bool> {
+    Ok(find_saved(|entry| entry.checkout() == checkout)?.is_some())
 }
 
-pub fn remove_repo_source(display_name: &str, version: Option<&str>) -> Result<bool> {
-    if let Some(ver) = version {
-        let path = get_repo_path(display_name, ver)?;
-        if !path.exists() {
+/// Records `entry`. Its files are a copy already saved, for another package or by
+/// another run, or else `download`, moved into place. With neither, it saves
+/// nothing and returns `false`.
+pub fn save(entry: &Entry, download: Option<&Path>) -> Result<bool> {
+    let _lock = lock()?;
+    let checkout = entry.checkout();
+    if !has_copy(checkout)? {
+        let Some(download) = download else {
             return Ok(false);
-        }
-        fs::remove_dir_all(&path)?;
-        cleanup_empty_parent_dirs(&get_repo_relative_path(display_name, ver))?;
-        Ok(true)
-    } else {
-        let repo_dir = get_repos_dir()?.join(display_name);
-        if !repo_dir.exists() {
-            return Ok(false);
-        }
-        fs::remove_dir_all(&repo_dir)?;
-        cleanup_empty_parent_dirs(&format!("{REPOS_DIR}/{display_name}"))?;
-        Ok(true)
+        };
+        move_into_place(download, &get_absolute_path(checkout)?)?;
     }
+
+    let mut entries = read_entries()?;
+    entries.retain(|other| !other.is_same_source(entry));
+    entries.push(entry.clone());
+    write_entries(entries)?;
+    Ok(true)
 }
 
-fn cleanup_empty_parent_dirs(relative_path: &str) -> Result<()> {
-    let parts: Vec<&str> = relative_path.split('/').collect();
-    if parts.len() < 2 {
-        return Ok(());
+/// A folder already at `target` is a copy with no ref on record. It comes back
+/// when the move fails.
+fn move_into_place(download: &Path, target: &Path) -> Result<()> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if !target.exists() {
+        return Ok(fs::rename(download, target)?);
     }
 
-    let base = get_opensrc_dir()?;
-    for i in (1..parts.len()).rev() {
-        let dir = base.join(parts[..i].join("/"));
-        if dir.exists() {
-            if let Ok(entries) = fs::read_dir(&dir) {
-                if entries.count() == 0 {
-                    let _ = fs::remove_dir(&dir);
-                } else {
-                    break;
-                }
-            }
-        }
+    let old = download.with_extension("old");
+    fs::rename(target, &old)?;
+    if let Err(error) = fs::rename(download, target) {
+        fs::rename(&old, target)?;
+        return Err(error.into());
     }
+    let _ = fs::remove_dir_all(&old);
     Ok(())
 }
 
-pub fn cleanup_empty_dirs(dir: &Path) {
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                cleanup_empty_dirs(&entry.path());
+/// What `remove` did.
+pub struct Removed {
+    pub entries: Vec<Entry>,
+    pub copies: usize,
+    pub errors: usize,
+}
+
+/// Drops the records `drop` picks. In their repos, it deletes each copy that no
+/// record left uses.
+pub fn remove(drop: impl Fn(&Entry) -> bool) -> Result<Removed> {
+    let _lock = lock()?;
+    let (dropped, kept): (Vec<Entry>, Vec<Entry>) = read_entries()?.into_iter().partition(drop);
+    let mut removed = Removed {
+        entries: dropped,
+        copies: 0,
+        errors: 0,
+    };
+    if removed.entries.is_empty() {
+        return Ok(removed);
+    }
+
+    let used: HashSet<&str> = kept.iter().map(Entry::checkout).collect();
+    let repos: HashSet<&str> = removed.entries.iter().map(Entry::repo).collect();
+    for repo in repos {
+        let Ok(copies) = fs::read_dir(get_absolute_path(repo)?) else {
+            continue;
+        };
+        for copy in copies.flatten() {
+            let checkout = format!("{repo}/{}", copy.file_name().to_string_lossy());
+            if used.contains(checkout.as_str()) || !copy.path().is_dir() {
+                continue;
+            }
+            match fs::remove_dir_all(copy.path()) {
+                Ok(()) => removed.copies += 1,
+                Err(e) => {
+                    eprintln!("Warning: failed to remove {}: {e}", copy.path().display());
+                    removed.errors += 1;
+                }
             }
         }
+        remove_empty_dirs(repo)?;
     }
-    if let Ok(entries) = fs::read_dir(dir) {
-        if entries.count() == 0 {
-            let _ = fs::remove_dir(dir);
+
+    write_entries(kept)?;
+    Ok(removed)
+}
+
+/// Removes `path` and each folder above it, up to the first that holds something.
+fn remove_empty_dirs(path: &str) -> Result<()> {
+    let home = get_opensrc_dir()?;
+    for dir in Path::new(path).ancestors() {
+        if dir.as_os_str().is_empty() || fs::remove_dir(home.join(dir)).is_err() {
+            break;
         }
     }
+    Ok(())
 }
 
 pub fn now_iso() -> String {
@@ -271,11 +380,11 @@ pub fn now_iso() -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn test_parse_repo_url_https() {
@@ -301,15 +410,6 @@ mod tests {
             get_repo_display_name("https://github.com/colinhacks/zod"),
             Some("github.com/colinhacks/zod".into())
         );
-    }
-
-    #[test]
-    fn test_extract_repo_base_path() {
-        assert_eq!(
-            extract_repo_base_path("repos/github.com/owner/repo/1.0.0/packages/sub"),
-            "repos/github.com/owner/repo".to_string()
-        );
-        assert_eq!(extract_repo_base_path("other"), "other".to_string());
     }
 
     #[test]
@@ -351,9 +451,13 @@ mod tests {
         .unwrap();
 
         std::env::set_var("OPENSRC_HOME", tmp.to_str().unwrap());
+        let copy = tmp.join("repos/github.com/colinhacks/zod/v3.22.0");
+        fs::create_dir_all(copy).unwrap();
         let index = read_sources().unwrap();
+        let saved = get_saved_package("zod", Registry::Npm, "3.22.0").unwrap();
         std::env::remove_var("OPENSRC_HOME");
 
+        assert!(saved.is_none(), "a record with no gitRef is not reused");
         assert!(index.packages.is_some());
         assert_eq!(index.packages.unwrap().len(), 1);
 

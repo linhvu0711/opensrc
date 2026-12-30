@@ -33,12 +33,12 @@ Releases are manual, single-PR affairs. The maintainer controls the changelog vo
 To prepare a release:
 
 1. Create a branch (e.g. `prepare-v0.7.0`)
-2. Bump `version` in `packages/opensrc/package.json`
+2. Bump `version` in `packages/opensrc/package.json`. This fork's versions end in `-fork.<n>`, such as `0.7.4-fork.1`
 3. Run `cd packages/opensrc && npm run version:sync` to update `cli/Cargo.toml` and `cli/Cargo.lock`
 4. Write the changelog entry in `CHANGELOG.md` at the top, under a new `## <version>` heading, wrapped in `<!-- release:start -->` and `<!-- release:end -->` markers. Remove the markers from the previous release entry so only the new release has markers.
 5. Open a PR and merge to `main`
 
-When the PR merges, CI compares `packages/opensrc/package.json` version to what's on npm. If it differs, it builds all 7 platform binaries, publishes to npm, and creates the GitHub release automatically. The GitHub release body is extracted from the content between the `<!-- release:start -->` and `<!-- release:end -->` markers in `CHANGELOG.md`.
+When the PR merges, CI compares `packages/opensrc/package.json` version to this repo's GitHub releases. If none has it, CI builds all 7 platform binaries and creates the GitHub release. It publishes nothing to npm. The GitHub release body is extracted from the content between the `<!-- release:start -->` and `<!-- release:end -->` markers in `CHANGELOG.md`.
 
 ### Writing the changelog
 

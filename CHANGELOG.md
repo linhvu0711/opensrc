@@ -1,8 +1,27 @@
 # opensrc
 
-## 0.7.3
+## 0.7.4-fork.1
 
 <!-- release:start -->
+### Bug Fixes
+
+- **Exact versions** — A package comes from its own tag: `<package>@<version>`, then `v<version>`, then `<version>`. With none of them, `path` and `fetch` fail, save nothing, and list the tags they tried. Before, they gave the default branch
+- **Missing refs** — `owner/repo@ref` fails when the ref does not exist, and a ref may hold a slash
+- **Saved copies** — A copy is reused only when `sources.json` names the ref it came from, so copies saved by 0.7.3 and older are fetched again. Each ref has its own folder, and runs at the same time keep each other's records
+- **String repositories** — Packages whose npm data gives the repository as `owner/repo` are fetched from GitHub
+
+### New Features
+
+- **`bun.lock`** — The installed version is read from Bun's lockfile
+- **Installer** — `install.sh` puts the newest release of this fork at `~/.local/bin/opensrc`
+
+### Improvements
+
+- **Releases** — This fork publishes to its own GitHub releases, not to npm
+<!-- release:end -->
+
+## 0.7.3
+
 ### Bug Fixes
 
 - **Authenticated clone host validation** — Parse clone URLs and require exact GitHub, GitLab, and Bitbucket hosts before adding tokens, preventing host-prefix confusion attacks (#66)
@@ -16,7 +35,6 @@
 ### Contributors
 
 - @ctate
-<!-- release:end -->
 
 ## 0.7.2
 
