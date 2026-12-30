@@ -29,13 +29,21 @@ opensrc path facebook/react
 # Multiple packages at once
 opensrc path zod react next
 opensrc path pypi:requests pypi:flask
-opensrc path crates:serde crates:tokio
+opensrc path crates:serde crates:regex
 
 # Specific versions
 opensrc path zod@3.22.0
 opensrc path pypi:flask@3.0.0
 opensrc path owner/repo@v1.0.0
 opensrc path owner/repo#main
+```
+
+### When No Tag Matches
+
+A package is fetched from the tag `<package>@<version>`, `v<version>`, or `<version>`, tried in that order. When the repo has none of them, the command exits non-zero, prints the tags it tried, and saves nothing. Find the right tag with `git ls-remote --tags <repo-url>`, then name it:
+
+```bash
+opensrc path tokio-rs/tokio@tokio-1.47.0
 ```
 
 ### Version Resolution

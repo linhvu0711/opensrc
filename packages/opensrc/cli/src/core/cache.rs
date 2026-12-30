@@ -77,6 +77,19 @@ pub fn get_repo_display_name(repo_url: &str) -> Option<String> {
     parse_repo_url(repo_url).map(|(host, owner, repo)| format!("{host}/{owner}/{repo}"))
 }
 
+/// The folder, relative to the opensrc directory, that holds the files of one
+/// ref, given by its full name such as `refs/tags/v1.2.3`. A `/` in the ref is
+/// encoded, so every copy is one folder right under its repo.
+pub fn get_checkout_path(display_name: &str, git_ref: &str) -> String {
+    let name = git_ref
+        .strip_prefix("refs/tags/")
+        .or_else(|| git_ref.strip_prefix("refs/heads/"))
+        .unwrap_or(git_ref)
+        .replace('%', "%25")
+        .replace('/', "%2F");
+    format!("{REPOS_DIR}/{display_name}/{name}")
+}
+
 pub fn get_repo_path(display_name: &str, version: &str) -> Result<PathBuf> {
     Ok(get_repos_dir()?.join(display_name).join(version))
 }
@@ -271,11 +284,11 @@ pub fn now_iso() -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn test_parse_repo_url_https() {

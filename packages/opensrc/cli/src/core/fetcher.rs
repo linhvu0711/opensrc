@@ -79,8 +79,6 @@ fn ensure_package_cached(spec: &str, cwd: &str, verbose: bool) -> Result<FetchOu
         version,
     };
     let resolved = resolve_package(&pkg_spec)?;
-    log(verbose, &format!("  → Cloning at {}...", resolved.git_tag));
-
     let result = fetch_source(&resolved)?;
 
     if !result.success {

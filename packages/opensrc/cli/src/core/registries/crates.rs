@@ -122,15 +122,12 @@ pub fn resolve_crate(name: &str, version: Option<&str>) -> Result<ResolvedPackag
         ))
     })?;
 
-    let git_tag = format!("v{resolved_version}");
-
     Ok(ResolvedPackage {
         registry: Registry::Crates,
         name: name.to_string(),
         version: resolved_version,
         repo_url,
         repo_directory: None,
-        git_tag,
     })
 }
 

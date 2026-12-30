@@ -1,6 +1,6 @@
 # opensrc
 
-Give coding agents access to any package's source code. Resolves packages from registry APIs, shallow-clones at the correct version tag, and caches globally at `~/.opensrc/`.
+Give coding agents access to any package's source code. Resolves packages from registry APIs, fetches the source at the version's own tag, and caches globally at `~/.opensrc/`.
 
 ## Install
 
@@ -93,8 +93,8 @@ opensrc clean --crates   # only crates.io packages
 
 1. Resolves the package to a git repository URL via registry APIs
 2. Detects the installed version from lockfiles (npm only) or uses latest
-3. Shallow-clones the repo at the matching version tag
-4. Caches in `~/.opensrc/repos/<host>/<owner>/<repo>/<version>/`
+3. Looks for the tag `<package>@<version>`, then `v<version>`, then `<version>`. With none of them it fails and lists what it tried
+4. Fetches that tag alone into `~/.opensrc/repos/<host>/<owner>/<repo>/<tag>/`
 5. Tracks metadata in `~/.opensrc/sources.json`
 
 The `OPENSRC_HOME` environment variable overrides the default cache location.
