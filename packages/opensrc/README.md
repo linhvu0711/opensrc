@@ -95,7 +95,7 @@ opensrc clean --crates   # only crates.io packages
 2. Detects the installed version from lockfiles (npm only) or uses latest
 3. Looks for the tag `<package>@<version>`, then `v<version>`, then `<version>`. With none of them it fails and lists what it tried
 4. Fetches that tag alone into `~/.opensrc/repos/<host>/<owner>/<repo>/<tag>/`
-5. Tracks metadata in `~/.opensrc/sources.json`
+5. Records the version, the folder, and the tag in `~/.opensrc/sources.json`. A copy with no tag on record, saved by 0.7.3 or older, is fetched again
 
 The `OPENSRC_HOME` environment variable overrides the default cache location.
 
