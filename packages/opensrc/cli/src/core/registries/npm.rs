@@ -1,10 +1,13 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use serde::de::IgnoredAny;
 use serde::Deserialize;
 
+use crate::core::cache::parse_repo_url;
 use crate::core::error::{Error, Result};
 
+use super::repo::parse_repo_spec;
 use super::{Registry, ResolvedPackage};
 
 static RE_SCOPED_PKG: LazyLock<regex::Regex> =
@@ -12,10 +15,27 @@ static RE_SCOPED_PKG: LazyLock<regex::Regex> =
 
 const NPM_REGISTRY: &str = "https://registry.npmjs.org";
 
+/// npm's docs allow an object or a string, and old packages hold other things
+/// too. One of those must not stop the rest of the package from loading.
 #[derive(Deserialize)]
-struct NpmRepository {
-    url: Option<String>,
-    directory: Option<String>,
+#[serde(untagged)]
+enum NpmRepository {
+    Object {
+        url: String,
+        directory: Option<String>,
+    },
+    Text(String),
+    Other(IgnoredAny),
+}
+
+impl NpmRepository {
+    fn address(&self) -> Option<(&str, Option<&str>)> {
+        match self {
+            Self::Object { url, directory } => Some((url, directory.as_deref())),
+            Self::Text(address) => Some((address, None)),
+            Self::Other(_) => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -87,8 +107,7 @@ fn extract_repo_url(
     top_repo: Option<&NpmRepository>,
     version_repo: Option<&NpmRepository>,
 ) -> Option<(String, Option<String>)> {
-    let repo = version_repo.or(top_repo)?;
-    let raw = repo.url.as_deref()?;
+    let (raw, directory) = version_repo.or(top_repo)?.address()?;
 
     let url = raw
         .trim_start_matches("git+")
@@ -98,13 +117,13 @@ fn extract_repo_url(
         .trim_end_matches(".git")
         .to_string();
 
-    let url = if let Some(suffix) = url.strip_prefix("github:") {
-        format!("https://github.com/{suffix}")
-    } else {
-        url
+    // `owner/repo` and `github:owner/repo` hold no address yet.
+    let url = match (parse_repo_url(&url), parse_repo_spec(&url)) {
+        (None, Some(spec)) => format!("https://{}/{}/{}", spec.host, spec.owner, spec.repo),
+        _ => url,
     };
 
-    Some((url, repo.directory.clone()))
+    Some((url, directory.map(str::to_string)))
 }
 
 pub fn resolve_npm_package(name: &str, version: Option<&str>) -> Result<ResolvedPackage> {
@@ -199,5 +218,31 @@ mod tests {
     fn test_npm_registry_url_scoped() {
         let url = npm_registry_url("@babel/core");
         assert_eq!(url, "https://registry.npmjs.org/%40babel%2Fcore");
+    }
+
+    #[test]
+    fn string_repository_is_read_and_goes_to_github() {
+        // Given: an object on top, a bare name on 1.0.0, an SSH address on 2.0.0
+        let info: NpmResponse = serde_json::from_str(
+            r#"{
+                "dist-tags": {},
+                "repository": {"type": "git", "url": "git+https://github.com/zce/other.git"},
+                "versions": {
+                    "1.0.0": {"repository": "zce/velite"},
+                    "2.0.0": {"repository": "git@github.com:zce/velite.git"}
+                }
+            }"#,
+        )
+        .unwrap();
+        // When
+        let address = |version: &str| {
+            let own = info.versions[version].repository.as_ref();
+            extract_repo_url(info.repository.as_ref(), own).unwrap().0
+        };
+        // Then
+        assert_eq!(
+            [address("1.0.0"), address("2.0.0")],
+            ["https://github.com/zce/velite", "git@github.com:zce/velite"]
+        );
     }
 }
