@@ -17,7 +17,6 @@ jobs:
       contents: read
     outputs:
       should_release: ${{ steps.check.outputs.should_release }}
-      needs_github_release: ${{ steps.check.outputs.needs_github_release }}
       version: ${{ steps.check.outputs.version }}
     steps:
       - name: Checkout repository
@@ -28,40 +27,38 @@ jobs:
         with:
           node-version-file: .node-version
 
-      - name: Compare package.json version to npm and check GitHub release
+      - name: Compare package.json version to this repo's GitHub releases
         id: check
+        shell: bash
         run: |
-          LOCAL_VERSION=$(node -p "require('./packages/opensrc/package.json').version")
-          echo "Local version: $LOCAL_VERSION"
+          VERSION=$(node -p "require('./packages/opensrc/package.json').version")
+          TAG="v$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-          NPM_VERSION=$(npm view opensrc version 2>/dev/null || echo "0.0.0")
-          echo "npm version: $NPM_VERSION"
-
-          if [ "$LOCAL_VERSION" != "$NPM_VERSION" ]; then
-            echo "Version changed: $NPM_VERSION -> $LOCAL_VERSION"
-            echo "should_release=true" >> "$GITHUB_OUTPUT"
-            echo "needs_github_release=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Version unchanged on npm, skipping build and publish"
+          # A failed call stops the job here, so it never looks like "no release".
+          RELEASES=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF "$TAG" <<< "$RELEASES"; then
+            echo "GitHub release $TAG exists, nothing to build"
             echo "should_release=false" >> "$GITHUB_OUTPUT"
-
-            TAG="v$LOCAL_VERSION"
-            if gh release view "$TAG" &>/dev/null; then
-              echo "GitHub release $TAG exists"
-              echo "needs_github_release=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "GitHub release $TAG is missing, will rebuild and create it"
-              echo "needs_github_release=true" >> "$GITHUB_OUTPUT"
-            fi
+            exit 0
           fi
-          echo "version=$LOCAL_VERSION" >> "$GITHUB_OUTPUT"
+
+          # The release would keep an old tag, and name code other than its files.
+          TAGGED=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -n 1 | cut -f 1)
+          if [ -n "$TAGGED" ] && [ "$TAGGED" != "$GITHUB_SHA" ]; then
+            echo "Error: tag $TAG is already on $TAGGED, not on $GITHUB_SHA"
+            exit 1
+          fi
+
+          echo "GitHub release $TAG is missing, building it"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   build-binaries:
     name: Build ${{ matrix.name }}
     needs: check-release
-    if: needs.check-release.outputs.should_release == 'true' || needs.check-release.outputs.needs_github_release == 'true'
+    if: needs.check-release.outputs.should_release == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
@@ -177,85 +174,9 @@ jobs:
           path: artifacts/${{ matrix.binary }}
           retention-days: 7
 
-  publish:
-    name: Publish to npm
-    needs: [check-release, build-binaries]
-    if: needs.check-release.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: Release
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          registry-url: 'https://registry.npmjs.org'
-
-      - name: Download all binary artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts/
-
-      - name: Move binaries to bin directory
-        run: |
-          mkdir -p packages/opensrc/bin
-          find artifacts -type f -name 'opensrc-*' -exec mv {} packages/opensrc/bin/ \;
-          rm -rf artifacts
-          chmod +x packages/opensrc/bin/opensrc-* 2>/dev/null || true
-          echo "Binaries in packages/opensrc/bin/:"
-          ls -la packages/opensrc/bin/
-
-      - name: Verify all binaries exist
-        run: |
-          EXPECTED_BINARIES=(
-            "opensrc-linux-x64"
-            "opensrc-linux-arm64"
-            "opensrc-linux-musl-x64"
-            "opensrc-linux-musl-arm64"
-            "opensrc-win32-x64.exe"
-            "opensrc-darwin-x64"
-            "opensrc-darwin-arm64"
-          )
-          MIN_SIZE=100000
-          ERRORS=0
-          for binary in "${EXPECTED_BINARIES[@]}"; do
-            if [ ! -f "packages/opensrc/bin/$binary" ]; then
-              echo "ERROR: Missing packages/opensrc/bin/$binary"
-              ERRORS=$((ERRORS + 1))
-            else
-              SIZE=$(stat -c%s "packages/opensrc/bin/$binary" 2>/dev/null || stat -f%z "packages/opensrc/bin/$binary")
-              if [ "$SIZE" -lt "$MIN_SIZE" ]; then
-                echo "ERROR: packages/opensrc/bin/$binary is too small ($SIZE bytes, expected >= $MIN_SIZE)"
-                ERRORS=$((ERRORS + 1))
-              else
-                echo "OK: packages/opensrc/bin/$binary ($SIZE bytes)"
-              fi
-            fi
-          done
-          if [ "$ERRORS" -gt 0 ]; then
-            echo "Error: $ERRORS binary issues found"
-            exit 1
-          fi
-          echo "All 7 platform binaries present and valid"
-
-      - name: Publish to npm
-        run: npm publish --provenance --no-git-checks
-        working-directory: packages/opensrc
-
   github-release:
     name: Create GitHub Release
-    needs: [check-release, build-binaries, publish]
-    if: >-
-      always()
-      && needs.build-binaries.result == 'success'
-      && needs.check-release.outputs.needs_github_release == 'true'
-      && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    needs: [check-release, build-binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -308,18 +229,13 @@ jobs:
 
       - name: Create GitHub Release
         run: |
-          VERSION="${{ needs.check-release.outputs.version }}"
-          TAG="v$VERSION"
-
-          if gh release view "$TAG" &>/dev/null; then
-            echo "Release $TAG already exists, uploading assets..."
-            gh release upload "$TAG" bin/opensrc-* bin/CHECKSUMS.txt --clobber
-          else
-            echo "Creating release $TAG..."
-            gh release create "$TAG" \
-              --title "$TAG" \
-              --notes-file /tmp/release-notes.md \
-              bin/opensrc-* bin/CHECKSUMS.txt
-          fi
+          TAG="v${{ needs.check-release.outputs.version }}"
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --notes-file /tmp/release-notes.md \
+            --target "$GITHUB_SHA" \
+            --latest \
+            bin/opensrc-* bin/CHECKSUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
