@@ -93,15 +93,15 @@ jobs:
             binary: opensrc-win32-x64.exe
             use_zigbuild: false
           - name: macOS x64
-            os: macos-latest
+            os: ubuntu-latest
             target: x86_64-apple-darwin
             binary: opensrc-darwin-x64
-            use_zigbuild: false
+            use_zigbuild: true
           - name: macOS ARM64
-            os: macos-latest
+            os: ubuntu-latest
             target: aarch64-apple-darwin
             binary: opensrc-darwin-arm64
-            use_zigbuild: false
+            use_zigbuild: true
 
     steps:
       - name: Checkout repository
