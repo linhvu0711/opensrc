@@ -19,7 +19,6 @@ pub struct FetchOutcome {
     pub version: String,
     pub source_label: String,
     pub from_cache: bool,
-    pub warning: Option<String>,
 }
 
 fn log(verbose: bool, msg: &str) {
@@ -43,7 +42,6 @@ fn ensure_package_cached(spec: &str, cwd: &str, verbose: bool) -> Result<FetchOu
                     version: existing.version,
                     source_label: registry.label().to_string(),
                     from_cache: true,
-                    warning: None,
                 });
             }
         }
@@ -61,7 +59,6 @@ fn ensure_package_cached(spec: &str, cwd: &str, verbose: bool) -> Result<FetchOu
                         version: existing.version,
                         source_label: registry.label().to_string(),
                         from_cache: true,
-                        warning: None,
                     });
                 }
             }
@@ -80,17 +77,6 @@ fn ensure_package_cached(spec: &str, cwd: &str, verbose: bool) -> Result<FetchOu
     };
     let resolved = resolve_package(&pkg_spec)?;
     let result = fetch_source(&resolved)?;
-
-    if !result.success {
-        return Err(Error::CloneFailed(format!(
-            "Failed: {}",
-            result.error.as_deref().unwrap_or("unknown")
-        )));
-    }
-
-    if let Some(ref warn) = result.error {
-        log(verbose, &format!("  ⚠ {warn}"));
-    }
 
     let (mut packages, repos) = list_sources()?;
     let entry = PackageEntry {
@@ -116,7 +102,6 @@ fn ensure_package_cached(spec: &str, cwd: &str, verbose: bool) -> Result<FetchOu
         version: result.version,
         source_label: registry.label().to_string(),
         from_cache: false,
-        warning: result.error,
     })
 }
 
@@ -135,7 +120,6 @@ fn ensure_repo_cached(spec: &str, verbose: bool) -> Result<FetchOutcome> {
                     version: existing.version,
                     source_label: repo_spec.host.clone(),
                     from_cache: true,
-                    warning: None,
                 });
             }
         }
@@ -146,20 +130,7 @@ fn ensure_repo_cached(spec: &str, verbose: bool) -> Result<FetchOutcome> {
         &format!("Fetching {}/{}...", repo_spec.owner, repo_spec.repo),
     );
     let resolved = resolve_repo(&repo_spec)?;
-    log(verbose, &format!("  → Cloning at {}...", resolved.git_ref));
-
     let result = fetch_repo_source(&resolved)?;
-
-    if !result.success {
-        return Err(Error::CloneFailed(format!(
-            "Failed: {}",
-            result.error.as_deref().unwrap_or("unknown")
-        )));
-    }
-
-    if let Some(ref warn) = result.error {
-        log(verbose, &format!("  ⚠ {warn}"));
-    }
 
     let (packages, mut repos) = list_sources()?;
     let entry = RepoEntry {
@@ -181,7 +152,6 @@ fn ensure_repo_cached(spec: &str, verbose: bool) -> Result<FetchOutcome> {
         version: result.version,
         source_label: repo_spec.host,
         from_cache: false,
-        warning: result.error,
     })
 }
 

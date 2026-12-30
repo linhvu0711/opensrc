@@ -2,10 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::cache::{
-    get_absolute_path, get_checkout_path, get_repo_display_name, get_repo_path,
-    get_repo_relative_path, get_repos_dir,
-};
+use super::cache::{get_absolute_path, get_checkout_path, get_repo_display_name, get_repos_dir};
 use super::error::{Error, Result};
 use super::registries::repo::ResolvedRepo;
 use super::registries::{authenticated_clone_url, Registry, ResolvedPackage};
@@ -15,22 +12,7 @@ pub struct FetchResult {
     pub package: String,
     pub version: String,
     pub path: String,
-    pub success: bool,
-    pub error: Option<String>,
     pub registry: Option<Registry>,
-}
-
-struct CloneResult {
-    success: bool,
-    error: Option<String>,
-}
-
-fn git_clone_output(args: &[&str]) -> std::io::Result<std::process::Output> {
-    Command::new("git")
-        .args(args)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output()
 }
 
 fn stderr_string(output: &std::process::Output) -> String {
@@ -122,64 +104,29 @@ fn download(url: &str, git_ref: &str) -> Result<Download> {
     Ok(download)
 }
 
-fn clone_at_ref(repo_url: &str, target: &Path, git_ref: &str) -> CloneResult {
-    let target_str = target.to_string_lossy();
-
-    let output = git_clone_output(&[
-        "clone",
-        "--depth",
-        "1",
-        "--branch",
-        git_ref,
-        "--single-branch",
-        repo_url,
-        &target_str,
-    ]);
-
-    if let Ok(o) = output {
-        if o.status.success() {
-            return CloneResult {
-                success: true,
-                error: None,
-            };
-        }
-    }
-
-    let _ = fs::remove_dir_all(target);
-
-    let output = git_clone_output(&["clone", "--depth", "1", repo_url, &target_str]);
-
-    match output {
-        Ok(o) if o.status.success() => CloneResult {
-            success: true,
-            error: Some(format!(
-                "Could not find ref \"{git_ref}\", cloned default branch instead"
-            )),
-        },
-        Ok(o) => {
-            let stderr = stderr_string(&o);
-            let msg = if stderr.is_empty() {
-                "Failed to clone repository".to_string()
-            } else {
-                format!("Failed to clone repository: {stderr}")
-            };
-            CloneResult {
-                success: false,
-                error: Some(msg),
-            }
-        }
-        Err(e) => CloneResult {
-            success: false,
-            error: Some(format!("Failed to run git: {e}")),
-        },
-    }
-}
-
 fn remove_git_dir(repo_path: &Path) {
     let git_dir = repo_path.join(".git");
     if git_dir.exists() {
         let _ = fs::remove_dir_all(&git_dir);
     }
+}
+
+fn is_commit_id(name: &str) -> bool {
+    name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Saves the files of one ref and returns their folder.
+fn save_ref(url: &str, display_name: &str, git_ref: &str) -> Result<String> {
+    let checkout = get_checkout_path(display_name, git_ref);
+    let target = get_absolute_path(&checkout)?;
+    if !target.exists() {
+        let download = download(url, git_ref)?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(&download.0, &target)?;
+    }
+    Ok(checkout)
 }
 
 pub fn fetch_source(resolved: &ResolvedPackage) -> Result<FetchResult> {
@@ -202,15 +149,7 @@ pub fn fetch_source(resolved: &ResolvedPackage) -> Result<FetchResult> {
             tags.join(", ")
         ))
     })?;
-    let checkout = get_checkout_path(&display_name, &git_ref);
-    let target = get_absolute_path(&checkout)?;
-    if !target.exists() {
-        let download = download(&url, &git_ref)?;
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::rename(&download.0, &target)?;
-    }
+    let checkout = save_ref(&url, &display_name, &git_ref)?;
 
     Ok(FetchResult {
         package: resolved.name.clone(),
@@ -219,52 +158,32 @@ pub fn fetch_source(resolved: &ResolvedPackage) -> Result<FetchResult> {
             Some(dir) => format!("{checkout}/{dir}"),
             None => checkout,
         },
-        success: true,
-        error: None,
         registry: Some(resolved.registry),
     })
 }
 
 pub fn fetch_repo_source(resolved: &ResolvedRepo) -> Result<FetchResult> {
-    let repo_path = get_repo_path(&resolved.display_name, &resolved.git_ref)?;
+    let url = authenticated_clone_url(&resolved.repo_url);
+    let name = &resolved.git_ref;
+    let refs = [format!("refs/heads/{name}"), format!("refs/tags/{name}")];
 
-    if repo_path.exists() {
-        return Ok(FetchResult {
-            package: resolved.display_name.clone(),
-            version: resolved.git_ref.clone(),
-            path: get_repo_relative_path(&resolved.display_name, &resolved.git_ref),
-            success: true,
-            error: None,
-            registry: None,
-        });
-    }
-
-    if let Some(parent) = repo_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-
-    let clone_url = authenticated_clone_url(&resolved.repo_url);
-    let clone = clone_at_ref(&clone_url, &repo_path, &resolved.git_ref);
-
-    if !clone.success {
-        return Ok(FetchResult {
-            package: resolved.display_name.clone(),
-            version: resolved.git_ref.clone(),
-            path: get_repo_relative_path(&resolved.display_name, &resolved.git_ref),
-            success: false,
-            error: clone.error,
-            registry: None,
-        });
-    }
-
-    remove_git_dir(&repo_path);
+    let git_ref = match find_ref(&url, &refs)? {
+        Some(found) => found,
+        None if is_commit_id(name) => name.clone(),
+        None => {
+            return Err(Error::RefNotFound(format!(
+                "No branch or tag \"{name}\" in {}. Tried: {}. \
+                 Give a ref as owner/repo@ref; a commit needs its full id.",
+                resolved.display_name,
+                refs.join(", ")
+            )))
+        }
+    };
 
     Ok(FetchResult {
         package: resolved.display_name.clone(),
-        version: resolved.git_ref.clone(),
-        path: get_repo_relative_path(&resolved.display_name, &resolved.git_ref),
-        success: true,
-        error: clone.error,
+        version: name.clone(),
+        path: save_ref(&url, &resolved.display_name, &git_ref)?,
         registry: None,
     })
 }
@@ -373,6 +292,27 @@ mod tests {
                      To pick a ref yourself, give it as owner/repo@ref.",
                     false
                 )
+            );
+        });
+    }
+
+    #[test]
+    fn missing_repo_ref_fails() {
+        // Given: the only branch is `main`
+        with_repo(&[("main", "4.2.3")], |_| {
+            // When
+            let error = fetch_repo_source(&ResolvedRepo {
+                git_ref: "nope".to_string(),
+                repo_url: "https://github.com/acme/mono".to_string(),
+                display_name: "github.com/acme/mono".to_string(),
+            })
+            .unwrap_err();
+            // Then
+            assert_eq!(
+                error.to_string(),
+                "No branch or tag \"nope\" in github.com/acme/mono. \
+                 Tried: refs/heads/nope, refs/tags/nope. \
+                 Give a ref as owner/repo@ref; a commit needs its full id."
             );
         });
     }

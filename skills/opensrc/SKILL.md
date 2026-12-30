@@ -54,7 +54,7 @@ For npm packages, opensrc auto-detects the installed version from lockfiles (`pa
 opensrc path zod --cwd /path/to/project
 ```
 
-For PyPI and crates.io, explicit versions or latest are used. For repos, use `@ref` or `#ref` to pin a branch, tag, or commit.
+For PyPI and crates.io, explicit versions or latest are used. For repos, use `@ref` or `#ref` to pin a branch, a tag, or a full 40-character commit id; a ref that does not exist fails.
 
 ## Managing the Cache
 

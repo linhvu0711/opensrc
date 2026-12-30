@@ -30,6 +30,15 @@ pub struct ResolvedRepo {
     pub display_name: String,
 }
 
+/// Splits `owner/repo@ref` or `owner/repo#ref`. Only the first mark counts, so
+/// the ref itself can hold `@`, `#`, and `/`, as `pkg/v1.2.3` does.
+fn split_ref(spec: &str) -> (&str, Option<&str>) {
+    match spec.split_once(['@', '#']) {
+        Some((repo, git_ref)) if !repo.is_empty() => (repo, Some(git_ref)),
+        _ => (spec, None),
+    }
+}
+
 pub fn parse_repo_spec(spec: &str) -> Option<RepoSpec> {
     let input = spec.trim();
     let mut remaining = input.to_string();
@@ -88,24 +97,16 @@ pub fn parse_repo_spec(spec: &str) -> Option<RepoSpec> {
             host = remaining[..idx].to_string();
             remaining = remaining[idx + 1..].to_string();
         }
-    } else if remaining.starts_with('@') || remaining.split('/').count() != 2 {
+    } else if remaining.starts_with('@') || split_ref(&remaining).0.split('/').count() != 2 {
         return None;
     }
 
-    // Extract ref from @ or #
-    if let Some(at_idx) = remaining.find('@') {
-        if at_idx > 0 {
-            git_ref = Some(remaining[at_idx + 1..].to_string());
-            remaining = remaining[..at_idx].to_string();
-        }
-    } else if let Some(hash_idx) = remaining.find('#') {
-        if hash_idx > 0 {
-            git_ref = Some(remaining[hash_idx + 1..].to_string());
-            remaining = remaining[..hash_idx].to_string();
-        }
+    let (repo_part, found_ref) = split_ref(&remaining);
+    if let Some(found) = found_ref {
+        git_ref = Some(found.to_string());
     }
 
-    let parts: Vec<&str> = remaining.split('/').collect();
+    let parts: Vec<&str> = repo_part.split('/').collect();
     if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
         return None;
     }
@@ -143,16 +144,9 @@ pub fn is_repo_spec(spec: &str) -> bool {
         return false;
     }
 
-    let parts: Vec<&str> = trimmed.split('/').collect();
-    if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() {
-        let repo_part = parts[1]
-            .split('@')
-            .next()
-            .unwrap_or("")
-            .split('#')
-            .next()
-            .unwrap_or("");
-        return RE_OWNER.is_match(parts[0]) && RE_REPO.is_match(repo_part);
+    let parts: Vec<&str> = split_ref(trimmed).0.split('/').collect();
+    if let [owner, repo] = parts[..] {
+        return RE_OWNER.is_match(owner) && RE_REPO.is_match(repo);
     }
 
     false
@@ -360,6 +354,13 @@ mod tests {
         assert_eq!(spec.owner, "vercel");
         assert_eq!(spec.repo, "next.js");
         assert_eq!(spec.git_ref, Some("canary".into()));
+
+        let slashed = "acme/mono@pkg/v1.2.3";
+        assert!(is_repo_spec(slashed));
+        assert_eq!(
+            parse_repo_spec(slashed).unwrap().git_ref,
+            Some("pkg/v1.2.3".into())
+        );
     }
 
     #[test]
