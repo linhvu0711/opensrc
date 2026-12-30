@@ -5,7 +5,7 @@ opensrc gives coding agents access to any package's source code. Use `opensrc pa
 ## Install
 
 ```bash
-npm install -g opensrc
+curl -fsSL https://raw.githubusercontent.com/linhvu0711/opensrc/main/install.sh | sh
 ```
 
 ## Usage
@@ -34,5 +34,5 @@ grep -r "Router" $(opensrc path vercel/next.js)/packages/next/src/
 
 ## Requirements
 
-- Node.js 18+
-- Git (for cloning repositories)
+- macOS or Linux for the install script, or the Windows file from the [releases page](https://github.com/linhvu0711/opensrc/releases/latest)
+- Git (for fetching repositories)

@@ -12,8 +12,10 @@ Give coding agents access to any package's source code.
 ## Quick Start
 
 ```bash
-npm install -g opensrc
+curl -fsSL https://raw.githubusercontent.com/linhvu0711/opensrc/main/install.sh | sh
 ```
+
+This puts the newest release of this fork at `~/.local/bin/opensrc`, on macOS and Linux. On Windows, download `opensrc-win32-x64.exe` from the [releases page](https://github.com/linhvu0711/opensrc/releases/latest).
 
 ```bash
 # Search a package's source
@@ -27,6 +29,16 @@ find $(opensrc path pypi:requests) -name "*.py"
 ```
 
 `opensrc path` fetches on first use, then returns the cached path instantly. See the [CLI readme](packages/opensrc/README.md) for full usage.
+
+## How this fork differs
+
+This is a fork of [vercel-labs/opensrc](https://github.com/vercel-labs/opensrc), which npm's `opensrc` comes from. The commands are the same. What differs:
+
+- A package comes from the tag of the exact version, or the command fails and lists the tags it tried. The original falls back to the default branch.
+- `owner/repo@ref` fails when the ref does not exist.
+- A saved copy is reused only when `sources.json` names the ref it came from.
+- The installed version is also read from `bun.lock`, and packages that give their repository as `owner/repo` work.
+- It ships as files on this repo's GitHub releases, never on npm. `opensrc --version` has `-fork.` in it.
 
 ## Packages
 

@@ -5,10 +5,10 @@ Give coding agents access to any package's source code. Resolves packages from r
 ## Install
 
 ```bash
-npm install -g opensrc
+curl -fsSL https://raw.githubusercontent.com/linhvu0711/opensrc/main/install.sh | sh
 ```
 
-Installing globally gives you the native Rust binary directly — no Node.js overhead on each run.
+This puts the native Rust binary of this fork at `~/.local/bin/opensrc`, with no Node.js needed. npm's `opensrc` is the original, not this fork.
 
 ## Usage
 
