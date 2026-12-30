@@ -92,7 +92,7 @@ opensrc clean --crates   # only crates.io packages
 ## How It Works
 
 1. Resolves the package to a git repository URL via registry APIs
-2. Detects the installed version from lockfiles (npm only) or uses latest
+2. Detects the installed version from `node_modules`, or from an npm, pnpm, Yarn or Bun lockfile (npm packages only), or uses latest
 3. Looks for the tag `<package>@<version>`, then `v<version>`, then `<version>`. With none of them it fails and lists what it tried
 4. Fetches that tag alone into `~/.opensrc/repos/<host>/<owner>/<repo>/<tag>/`
 5. Records the version, the folder, and the tag in `~/.opensrc/sources.json`. A copy with no tag on record, saved by 0.7.3 or older, is fetched again

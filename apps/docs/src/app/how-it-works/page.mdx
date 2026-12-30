@@ -32,7 +32,8 @@ For npm packages, opensrc tries to detect the version you're actually using in y
 2. `package-lock.json`
 3. `pnpm-lock.yaml`
 4. `yarn.lock`
-5. Falls back to the `latest` tag from the registry
+5. `bun.lock`
+6. Falls back to the `latest` tag from the registry
 
 This means the cached source matches the version in your project, not just the latest release.
 

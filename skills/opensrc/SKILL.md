@@ -48,7 +48,7 @@ opensrc path tokio-rs/tokio@tokio-1.47.0
 
 ### Version Resolution
 
-For npm packages, opensrc auto-detects the installed version from lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`). Use `--cwd` to resolve from a different project:
+For npm packages, opensrc auto-detects the installed version from lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`). Use `--cwd` to resolve from a different project:
 
 ```bash
 opensrc path zod --cwd /path/to/project

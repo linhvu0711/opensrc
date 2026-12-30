@@ -57,6 +57,12 @@ fn version_from_yarn_lock(package_name: &str, cwd: &Path) -> Option<String> {
     parse_yarn_lock(&content, package_name)
 }
 
+fn version_from_bun_lock(package_name: &str, cwd: &Path) -> Option<String> {
+    let path = cwd.join("bun.lock");
+    let content = fs::read_to_string(path).ok()?;
+    parse_bun_lock(&content, package_name)
+}
+
 /// Best-guess fallback: strips range prefixes (^, ~, >=) from package.json
 /// dependency specs. The result may not match an actual published version
 /// (e.g. ^1.0.0 → 1.0.0 when 1.5.3 is installed), but higher-priority
@@ -90,12 +96,13 @@ fn parse_package_json_version(content: &str, package_name: &str) -> Option<Strin
 }
 
 /// Detect the installed version of an npm package from lockfiles and node_modules.
-/// Priority: node_modules > package-lock.json > pnpm-lock.yaml > yarn.lock > package.json
+/// Priority: node_modules > package-lock.json > pnpm-lock.yaml > yarn.lock > bun.lock > package.json
 pub fn detect_installed_version(package_name: &str, cwd: &Path) -> Option<String> {
     version_from_node_modules(package_name, cwd)
         .or_else(|| version_from_package_lock(package_name, cwd))
         .or_else(|| version_from_pnpm_lock(package_name, cwd))
         .or_else(|| version_from_yarn_lock(package_name, cwd))
+        .or_else(|| version_from_bun_lock(package_name, cwd))
         .or_else(|| version_from_package_json(package_name, cwd))
 }
 
@@ -564,6 +571,39 @@ fn parse_yarn_lock(text: &str, pkg: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// bun
+// ---------------------------------------------------------------------------
+
+/// Extract `pkg`'s version from a `bun.lock`: JSON with trailing commas, where
+/// `packages.<name>` is an array that starts with `<name>@<version>`. An alias
+/// starts with the name of another package, so it does not count.
+fn parse_bun_lock(text: &str, pkg: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(&drop_trailing_commas(text)).ok()?;
+    let spec = parsed.get("packages")?.get(pkg)?.get(0)?.as_str()?;
+    let (name, version) = split_pkg_spec(spec)?;
+    (name == pkg && is_registry_version(version)).then(|| version.to_string())
+}
+
+/// Drops each comma before a `}` or a `]`, but none inside a string.
+fn drop_trailing_commas(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, c) in json.char_indices() {
+        if in_string {
+            in_string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+        } else if c == '"' {
+            in_string = true;
+        } else if c == ',' && json[i + 1..].trim_start().starts_with(['}', ']']) {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -1419,5 +1459,42 @@ version \"file:../my-lib\"\n";
     #[test]
     fn package_json_invalid_json_returns_none() {
         assert_eq!(parse_package_json_version("not json", "zod"), None);
+    }
+
+    #[test]
+    fn bun_lock_gives_the_installed_version() {
+        // Given: as Bun writes it; `lo` is an alias of lodash-es
+        let lock = r#"{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "app",
+      "dependencies": {
+        "@hono/zod-validator": "^0.7.0",
+        "hono": "4.11.1",
+        "lo": "npm:lodash-es@4.17.21",
+      },
+    },
+  },
+  "packages": {
+    "@hono/zod-validator": ["@hono/zod-validator@0.7.6", "", { "peerDependencies": { "hono": ">=3.9.0" } }, "sha512-Io1B6d011Gj1KknV4rXYz4le5+5EubcWEU/speUjuw9XMMIaP3n78yXLhjd2A3PXaXaUwEAluOiAyLqhBEJgsw=="],
+
+    "hono": ["hono@4.11.1", "", {}, "sha512-KsFcH0xxHes0J4zaQgWbYwmz3UPOOskdqZmItstUG93+Wk1ePBLkLGwbP9zlmh1BFUiL8Qp+Xfu9P7feJWpGNg=="],
+
+    "lo": ["lodash-es@4.17.21", "", {}, "sha512-mKnC+QJ9pWVzv+C4/U3rRsHapFfHvQFoFB92e52xeyGMcX6/OlIl78je1u8vePzYZSkkogMPJ2yjxxsb89cxyw=="],
+  }
+}
+"#;
+        // When
+        let version = |name| parse_bun_lock(lock, name);
+        // Then
+        assert_eq!(
+            [
+                version("hono"),
+                version("@hono/zod-validator"),
+                version("lo")
+            ],
+            [Some("4.11.1".into()), Some("0.7.6".into()), None]
+        );
     }
 }
